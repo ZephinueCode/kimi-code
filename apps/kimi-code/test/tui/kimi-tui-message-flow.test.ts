@@ -6375,6 +6375,204 @@ command = "vim"
     expect(driver.state.queuedMessages).toEqual([]);
   });
 
+  it('runs /auto-compact every 29 minutes until toggled off', async () => {
+    const { driver, session } = await makeDriver();
+    vi.useFakeTimers();
+    try {
+      driver.handleUserInput('/auto-compact');
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(stripSgr(renderTranscript(driver))).toContain('Auto-compact: ON');
+
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000 - 1);
+      expect(session.compact).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(session.compact).toHaveBeenCalledOnce();
+      expect(session.compact).toHaveBeenCalledWith({ instruction: undefined });
+
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).toHaveBeenCalledTimes(2);
+      driver.handleUserInput('/auto-compact');
+      expect(stripSgr(renderTranscript(driver))).toContain('Auto-compact: OFF');
+      await vi.advanceTimersByTimeAsync(58 * 60 * 1000);
+      expect(session.compact).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('queues one automatic compact while streaming and runs it after the turn', async () => {
+    const { driver, session } = await makeDriver();
+    vi.useFakeTimers();
+    try {
+      driver.state.appState.streamingPhase = 'waiting';
+      driver.state.editor.setText('keep this draft');
+      driver.handleUserInput('/auto-compact');
+
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(driver.state.queuedMessages).toEqual([
+        {
+          text: '/compact',
+          agentId: 'main',
+          mode: 'compact',
+          compactInstruction: undefined,
+          queuedAfterAutoSerial: 0,
+        },
+      ]);
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(driver.state.queuedMessages).toHaveLength(1);
+      expect(driver.state.editor.getText()).toBe('keep this draft');
+
+      driver.handleUserInput('/auto-compact');
+      driver.sessionEventHandler.handleEvent(
+        { type: 'turn.ended', agentId: 'main', turnId: 1, reason: 'completed' } as Event,
+        (item) => { driver.sendQueuedMessage(session, item); },
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(session.compact).toHaveBeenCalledWith({ instruction: undefined });
+      expect(driver.state.queuedMessages).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips automatic compact during a pending queued dispatch', async () => {
+    const { driver, session } = await makeDriver();
+    vi.useFakeTimers();
+    try {
+      driver.state.queuedMessageDispatchPending = true;
+      driver.handleUserInput('/auto-compact');
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(driver.state.queuedMessages).toEqual([]);
+      driver.state.queuedMessageDispatchPending = false;
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).toHaveBeenCalledOnce();
+      driver.handleUserInput('/auto-compact');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips automatic compact while a session reload is in flight', async () => {
+    const { driver, session, harness } = await makeDriver();
+    const reloadedSession = makeSession({ id: session.id });
+    let resolveReload!: (value: ReturnType<typeof makeSession>) => void;
+    const reloadGate = new Promise<ReturnType<typeof makeSession>>((resolve) => {
+      resolveReload = resolve;
+    });
+    harness.reloadSession.mockImplementationOnce(() => reloadGate);
+    harness.getConfig.mockClear();
+    vi.useFakeTimers();
+    try {
+      driver.handleUserInput('/auto-compact');
+      driver.handleUserInput('/reload');
+      await vi.waitFor(() => {
+        expect(harness.reloadSession).toHaveBeenCalledWith({
+          id: session.id,
+          forcePluginSessionStartReminder: true,
+        });
+      });
+
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(reloadedSession.compact).not.toHaveBeenCalled();
+
+      resolveReload(reloadedSession);
+      await vi.waitFor(() => {
+        expect(harness.getConfig).toHaveBeenCalledWith({ reload: true });
+      });
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(reloadedSession.compact).toHaveBeenCalledWith({ instruction: undefined });
+      driver.handleUserInput('/auto-compact');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips automatic compact while a session resume is in flight', async () => {
+    const { driver, session, harness } = await makeDriver();
+    const nextSession = makeSession({ id: 'ses-2' });
+    let resolveResume!: (value: ReturnType<typeof makeSession>) => void;
+    const resumeGate = new Promise<ReturnType<typeof makeSession>>((resolve) => {
+      resolveResume = resolve;
+    });
+    harness.resumeSession.mockImplementationOnce(() => resumeGate);
+    vi.useFakeTimers();
+    try {
+      driver.handleUserInput('/auto-compact');
+      const pendingResume = (
+        driver as unknown as { resumeSession(targetSessionId: string): Promise<boolean> }
+      ).resumeSession(nextSession.id);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(harness.resumeSession).toHaveBeenCalledWith(expect.objectContaining({ id: nextSession.id }));
+
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(nextSession.compact).not.toHaveBeenCalled();
+
+      resolveResume(nextSession);
+      await expect(pendingResume).resolves.toBe(true);
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(nextSession.compact).toHaveBeenCalledWith({ instruction: undefined });
+      driver.handleUserInput('/auto-compact');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips unavailable automatic compact ticks and uses the current session', async () => {
+    const { driver, session } = await makeDriver();
+    const nextSession = makeSession({ id: 'ses-2' });
+    const sessionSlot = driver as unknown as { session: ReturnType<typeof makeSession> | undefined };
+    vi.useFakeTimers();
+    try {
+      driver.handleUserInput('/auto-compact');
+      sessionSlot.session = undefined;
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+
+      sessionSlot.session = session;
+      driver.state.appState.isCompacting = true;
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+
+      driver.state.appState.isCompacting = false;
+      driver.state.appState.isReplaying = true;
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+
+      driver.state.appState.isReplaying = false;
+      await driver.setSession(nextSession);
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+      expect(nextSession.compact).toHaveBeenCalledWith({ instruction: undefined });
+      driver.handleUserInput('/auto-compact');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears the automatic compact timer during shutdown', async () => {
+    const { driver, session } = await makeDriver();
+    vi.useFakeTimers();
+    try {
+      driver.handleUserInput('/auto-compact');
+      const stopped = (driver as unknown as { stop(): Promise<void> }).stop();
+      await vi.advanceTimersByTimeAsync(1_500);
+      await stopped;
+
+      expect((driver as unknown as { autoCompactTimer?: unknown }).autoCompactTimer).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(29 * 60 * 1000);
+      expect(session.compact).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('runs a queued /compact in FIFO order between queued prompts', async () => {
     const { driver, session } = await makeDriver();
     driver.state.appState.streamingPhase = 'waiting';

@@ -323,6 +323,13 @@ export const BUILTIN_SLASH_COMMANDS = [
     argumentHint: '<instruction>',
   },
   {
+    name: 'auto-compact',
+    aliases: [],
+    description: 'Toggle automatic context compaction every 29 minutes',
+    priority: 80,
+    availability: 'always',
+  },
+  {
     name: 'goal',
     aliases: [],
     description: 'Start or manage an autonomous goal',

@@ -141,6 +141,7 @@ export interface SlashCommandHost {
   requireSession(): Session;
   ensureSession(): Promise<Session | undefined>;
   waitForSessionAssembly(): Promise<void>;
+  runSessionTransition<T>(fn: () => Promise<T>): Promise<T>;
   readonly sessionReplacementInFlight: boolean;
   switchToSession(session: Session, message: string): Promise<void>;
   reloadCurrentSessionView(session: Session, message?: string): Promise<void>;
@@ -150,6 +151,7 @@ export interface SlashCommandHost {
   drainQueueIfIdle(): void;
   completedCompactionSerial: number;
   enqueueCompactCommand(args: string): boolean;
+  toggleAutoCompact(): void;
   enqueueModelSwitch(
     alias: string,
     thinking: ThinkingEffort,
@@ -472,6 +474,9 @@ async function handleBuiltInSlashCommand(
       return;
     case 'compact':
       await handleCompactCommand(host, args);
+      return;
+    case 'auto-compact':
+      host.toggleAutoCompact();
       return;
     case 'goal':
       await handleGoalCommand(host, args);

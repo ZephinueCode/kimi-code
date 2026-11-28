@@ -132,6 +132,7 @@ import {
   type TuiMode,
 } from './config';
 import {
+  AUTO_COMPACT_INTERVAL_MS,
   ERROR_STATUS_PREFIX,
   LLM_NOT_SET_MESSAGE,
   MAIN_AGENT_ID,
@@ -442,6 +443,8 @@ export class KimiTUI {
   lastCompactionTrigger: CompactionStartedEvent['trigger'] | undefined;
   autoCompactionSerial = 0;
   completedCompactionSerial = 0;
+  private autoCompactTimer: ReturnType<typeof setInterval> | undefined;
+  private sessionTransitionDepth = 0;
   private terminalFocusTrackingDispose: (() => void) | undefined;
   private terminalThemeTrackingDispose: (() => void) | undefined;
   private clipboardImageHintController: ClipboardImageHintController | undefined;
@@ -1353,6 +1356,10 @@ export class KimiTUI {
   async stop(exitCode?: number): Promise<void> {
     if (this.isShuttingDown) return;
     this.isShuttingDown = true;
+    if (this.autoCompactTimer !== undefined) {
+      clearInterval(this.autoCompactTimer);
+      this.autoCompactTimer = undefined;
+    }
     this.programResume.clearForExit();
     this.unregisterSignalHandlers();
     this.aborted = true;
@@ -2210,6 +2217,40 @@ export class KimiTUI {
     this.updateQueueDisplay();
     this.state.ui.requestRender();
     return true;
+  }
+
+  toggleAutoCompact(): void {
+    if (this.autoCompactTimer !== undefined) {
+      clearInterval(this.autoCompactTimer);
+      this.autoCompactTimer = undefined;
+      this.showNotice('Auto-compact: OFF');
+      return;
+    }
+    this.autoCompactTimer = setInterval(() => {
+      if (
+        this.aborted ||
+        this.session === undefined ||
+        this.sessionReplacementInFlight ||
+        this.sessionTransitionDepth > 0 ||
+        this.state.appState.isReplaying ||
+        this.state.appState.isCompacting ||
+        this.state.queuedMessageDispatchPending
+      ) {
+        return;
+      }
+      if (
+        this.state.appState.streamingPhase !== 'idle' ||
+        this.deferUserMessages ||
+        this.steeringQueuedMessages.size > 0 ||
+        this.state.queuedMessages.length > 0
+      ) {
+        this.enqueueCompactCommand('');
+        return;
+      }
+      void slashCommands.handleCompactCommand(this, '');
+    }, AUTO_COMPACT_INTERVAL_MS);
+    this.autoCompactTimer.unref?.();
+    this.showNotice('Auto-compact: ON', 'The current conversation will be compacted every 29 minutes.');
   }
 
   enqueueModelSwitch(
@@ -3569,6 +3610,13 @@ export class KimiTUI {
     return this.newSessionPromise !== null;
   }
 
+  runSessionTransition<T>(fn: () => Promise<T>): Promise<T> {
+    this.sessionTransitionDepth += 1;
+    return this.programResume.runHeld(fn).finally(() => {
+      this.sessionTransitionDepth -= 1;
+    });
+  }
+
   private async lazyCreateSession(): Promise<Session | undefined> {
     const releaseResume = this.programResume.hold();
     const environmentId = this.creationEnvironment?.environmentId ?? this.options.startup.environment;
@@ -3946,7 +3994,7 @@ export class KimiTUI {
   }
 
   private resumeSession(targetSessionId: string, plan?: ResumePlan): Promise<boolean> {
-    return this.programResume.runHeld(async () => {
+    return this.runSessionTransition(async () => {
       await this.waitForSessionAssembly();
       if (targetSessionId === this.state.appState.sessionId) {
         this.showStatus('Already on this session.');
@@ -4005,7 +4053,7 @@ export class KimiTUI {
   }
 
   switchToSession(session: Session, statusMessage: string): Promise<void> {
-    return this.programResume.runHeld(async () => {
+    return this.runSessionTransition(async () => {
       this.resetSessionRuntime();
       await this.setSession(session);
       await this.syncRuntimeState(session);
@@ -4036,7 +4084,7 @@ export class KimiTUI {
     statusMessage?: string,
     options?: { readonly replayHistory?: boolean },
   ): Promise<void> {
-    return this.programResume.runHeld(async () => {
+    return this.runSessionTransition(async () => {
       this.sessionEventUnsubscribe?.();
       this.sessionEventUnsubscribe = undefined;
       this.clearReverseRpcPanels();
