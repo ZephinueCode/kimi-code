@@ -418,6 +418,7 @@ function makeHost({
     }),
     refreshTerminalThemeTracking: vi.fn(),
     refreshSlashCommandAutocomplete: vi.fn(),
+    runSessionTransition: vi.fn(async (fn: () => Promise<unknown>) => fn()),
     reloadCurrentSessionView: vi.fn(async () => {}),
     showStatus: vi.fn(),
     showNotice: vi.fn(),

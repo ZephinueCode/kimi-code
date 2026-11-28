@@ -47,6 +47,13 @@ describe('built-in slash command registry', () => {
     expect(findBuiltInSlashCommand('unknown')).toBeUndefined();
   });
 
+  it('registers auto-compact unconditionally and keeps the toggle always available', () => {
+    const command = findBuiltInSlashCommand('auto-compact');
+    expect(command).toBeDefined();
+    expect((command as KimiSlashCommand).experimentalFlag).toBeUndefined();
+    expect(resolveSlashCommandAvailability(command!, '')).toBe('always');
+  });
+
   it('marks plan clear as idle-only while normal plan toggles are always available', () => {
     const plan = findBuiltInSlashCommand('plan');
     expect(plan).toBeDefined();
@@ -171,6 +178,7 @@ describe('built-in slash command registry', () => {
       expect.arrayContaining([
         'add-dir',
         'compact',
+        'auto-compact',
         'btw',
         'desktop',
         'editor',

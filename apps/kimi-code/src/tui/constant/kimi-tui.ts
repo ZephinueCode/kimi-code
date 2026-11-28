@@ -23,6 +23,7 @@ export const TOWER_TEARDOWN_PROMPT =
 export const EXIT_CONFIRM_WINDOW_MS = 1500;
 export const MAX_AUTO_TITLE_ATTEMPTS = 3;
 export const DOUBLE_ESC_WINDOW_MS = 600;
+export const AUTO_COMPACT_INTERVAL_MS = 29 * 60 * 1000;
 
 export const SESSION_LIST_PAGE_SIZE = 50;
 export const UNDO_LIMIT_STATUS_TURN_ID = 'undo-limit-status';

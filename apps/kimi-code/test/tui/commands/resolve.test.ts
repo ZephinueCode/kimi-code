@@ -368,6 +368,16 @@ describe('resolveSlashCommandInput', () => {
       name: 'btw',
       args: 'side question',
     });
+    expect(resolve('/auto-compact', { isStreaming: true })).toMatchObject({
+      kind: 'builtin',
+      name: 'auto-compact',
+      args: '',
+    });
+    expect(resolve('/auto-compact', { isCompacting: true })).toMatchObject({
+      kind: 'builtin',
+      name: 'auto-compact',
+      args: '',
+    });
   });
 
   it('blocks plan clear while compacting because it is idle-only', () => {
